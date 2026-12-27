@@ -3,20 +3,18 @@ package com.liquidglass.launcher
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Bitmap
-import android.graphics.Canvas
 import android.graphics.drawable.Drawable
 import android.os.Bundle
+import android.widget.ImageView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Image
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -33,268 +31,388 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.*
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
-private val Ink = Color(0xFFF4F5F7)
-private val Muted = Color(0xFFAEB3BC)
-private val Glass = Color(0x26FFFFFF)
-private val Line = Color(0x30FFFFFF)
-private val BgTop = Color(0xFF383B41)
-private val BgBottom = Color(0xFF090A0D)
+private val White = Color(0xFFF4F5F7)
+private val Secondary = Color(0xFFADB2BC)
+private val BorderGlass = Color(0x30FFFFFF)
+private val Top = Color(0xFF34373D)
+private val Bottom = Color(0xFF090A0D)
 
 data class LaunchApp(val label: String, val packageName: String, val icon: Drawable)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = android.graphics.Color.rgb(45, 48, 54)
+        window.statusBarColor = android.graphics.Color.rgb(52, 55, 61)
         window.navigationBarColor = android.graphics.Color.rgb(9, 10, 13)
-        window.decorView.systemUiVisibility = 0
-        setContent { LiquidLauncher() }
+        window.setBackgroundDrawableResource(android.R.color.transparent)
+        setContent { LiquidGlassApp() }
     }
 }
 
 @Composable
-private fun LiquidLauncher() {
+private fun LiquidGlassApp() {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("liquid_prefs", Context.MODE_PRIVATE) }
-    var page by remember { mutableStateOf("home") }
-    var showDrawer by remember { mutableStateOf(false) }
-    var query by remember { mutableStateOf("") }
+    var screen by remember { mutableStateOf("home") }
+    var search by remember { mutableStateOf("") }
     var clock by remember { mutableStateOf(Date()) }
     var columns by remember { mutableFloatStateOf(prefs.getInt("columns", 4).toFloat()) }
-    var iconScale by remember { mutableFloatStateOf(prefs.getInt("iconScale", 54).toFloat()) }
-    var glassLevel by remember { mutableFloatStateOf(prefs.getInt("glass", 28).toFloat()) }
-    var compact by remember { mutableStateOf(prefs.getBoolean("compact", false)) }
+    var iconSize by remember { mutableFloatStateOf(prefs.getInt("iconSize", 52).toFloat()) }
+    var glass by remember { mutableFloatStateOf(prefs.getInt("glass", 25).toFloat()) }
     var showDate by remember { mutableStateOf(prefs.getBoolean("date", true)) }
     var showGreeting by remember { mutableStateOf(prefs.getBoolean("greeting", true)) }
-    var appList by remember { mutableStateOf(loadApps(context)) }
-    var selectedTab by remember { mutableStateOf("Все") }
+    var compact by remember { mutableStateOf(prefs.getBoolean("compact", false)) }
+    var refreshKey by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(Unit) {
-        while (true) { clock = Date(); delay(1000) }
+    val apps by produceState(initialValue = emptyList<LaunchApp>(), refreshKey) {
+        value = withContext(Dispatchers.IO) { loadApps(context) }
     }
+    LaunchedEffect(Unit) {
+        while (true) {
+            clock = Date()
+            val now = Calendar.getInstance()
+            val wait = (60 - now.get(Calendar.SECOND)) * 1000L
+            delay(wait.coerceAtLeast(1000L))
+        }
+    }
+
     val time = remember(clock) { SimpleDateFormat("HH:mm", Locale.getDefault()).format(clock) }
-    val date = remember(clock) { SimpleDateFormat("EEEE, d MMMM", Locale.getDefault()).format(clock).replaceFirstChar { it.uppercase() } }
-    val filtered = appList.filter { it.label.contains(query, true) }.sortedBy { it.label.lowercase() }
-    val alpha = (glassLevel / 100f).coerceIn(.08f, .62f)
-    val drawerHeight = if (compact) 500.dp else 610.dp
+    val date = remember(clock) {
+        SimpleDateFormat("EEEE, d MMMM", Locale.getDefault()).format(clock)
+            .replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.getDefault()) else it.toString() }
+    }
+    val alpha = (glass / 100f).coerceIn(.08f, .55f)
+    val filteredApps = remember(apps, search) {
+        apps.filter { it.label.contains(search, ignoreCase = true) }
+    }
+    val favorites = remember(apps) { apps.take(8) }
 
-    Box(
-        Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(BgTop, Color(0xFF202228), BgBottom)))
-    ) {
-        // Soft ambient highlights create a restrained liquid-glass atmosphere.
-        Box(Modifier.align(Alignment.TopEnd).size(250.dp).offset(x = 100.dp, y = 110.dp).background(Color(0x187F91A8), CircleShape))
-        Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(horizontal = 22.dp)) {
-            Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Column {
-                    if (showGreeting) Text(greeting(), color = Muted, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                    Text(time, color = Ink, fontSize = 68.sp, lineHeight = 72.sp, fontWeight = FontWeight.ExtraLight, letterSpacing = (-2).sp)
-                    if (showDate) Text(date, color = Muted, fontSize = 15.sp)
-                }
-                GlassIconButton(Icons.Rounded.Tune, "Настройки") { page = "settings"; showDrawer = false }
-            }
-
-            Spacer(Modifier.weight(1f))
-
-            AnimatedContent(targetState = page, label = "main-page") { target ->
+    MaterialTheme(colorScheme = darkColorScheme(
+        background = Bottom, surface = Color(0xFF24272D), onSurface = White,
+        primary = Color(0xFFD8DCE3), onPrimary = Color(0xFF202329)
+    )) {
+        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Top, Color(0xFF202329), Bottom)))) {
+            // Fixed, low-cost gradient background: no real-time blur or per-frame effects.
+            Box(Modifier.align(Alignment.TopEnd).offset(x = 90.dp, y = 110.dp).size(230.dp)
+                .background(Color(0x187F91A8), CircleShape))
+            AnimatedContent(
+                targetState = screen,
+                transitionSpec = { fadeIn() togetherWith fadeOut() },
+                label = "launcher-screen"
+            ) { target ->
                 when (target) {
-                    "settings" -> SettingsPage(
-                        columns, { columns = it; prefs.edit().putInt("columns", it.toInt()).apply() },
-                        iconScale, { iconScale = it; prefs.edit().putInt("iconScale", it.toInt()).apply() },
-                        glassLevel, { glassLevel = it; prefs.edit().putInt("glass", it.toInt()).apply() },
-                        compact, { compact = it; prefs.edit().putBoolean("compact", it).apply() },
-                        showDate, { showDate = it; prefs.edit().putBoolean("date", it).apply() },
-                        showGreeting, { showGreeting = it; prefs.edit().putBoolean("greeting", it).apply() },
-                        onBack = { page = "home" }
+                    "apps" -> AppDrawer(
+                        apps = filteredApps, query = search, onQuery = { search = it },
+                        columns = columns.toInt(), iconSize = iconSize, compact = compact,
+                        alpha = alpha, onBack = { screen = "home" },
+                        onLaunch = { launchApp(context, it) }
                     )
-                    else -> {
-                        Column {
-                            GlassPanel(alpha = alpha, modifier = Modifier.fillMaxWidth().clickable { showDrawer = !showDrawer }) {
-                                Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 17.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(if (showDrawer) Icons.Rounded.Close else Icons.Rounded.GridView, null, tint = Ink)
-                                    Spacer(Modifier.width(12.dp))
-                                    Text(if (showDrawer) "Закрыть приложения" else "Все приложения", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Medium)
-                                    Spacer(Modifier.weight(1f))
-                                    Text("${appList.size}", color = Muted, fontSize = 13.sp)
-                                    Icon(Icons.Rounded.ChevronRight, null, tint = Muted)
-                                }
-                            }
-                            Spacer(Modifier.height(12.dp))
-                            if (showDrawer) {
-                                GlassPanel(alpha = alpha, modifier = Modifier.fillMaxWidth().heightIn(max = drawerHeight)) {
-                                    Column(Modifier.padding(14.dp)) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Icon(Icons.Rounded.Search, null, tint = Muted)
-                                            Spacer(Modifier.width(8.dp))
-                                            BasicTextField(
-                                                value = query, onValueChange = { query = it },
-                                                singleLine = true, textStyle = androidx.compose.ui.text.TextStyle(color = Ink, fontSize = 15.sp),
-                                                cursorBrush = SolidColor(Ink),
-                                                modifier = Modifier.weight(1f),
-                                                decorationBox = { inner ->
-                                                    Box { if (query.isEmpty()) Text("Поиск приложений", color = Muted, fontSize = 15.sp); inner() }
-                                                }
-                                            )
-                                            if (query.isNotEmpty()) Icon(Icons.Rounded.Close, null, tint = Muted, modifier = Modifier.clickable { query = "" })
-                                        }
-                                        Spacer(Modifier.height(12.dp))
-                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            listOf("Все", "А–Я").forEach { tab ->
-                                                FilterChip(selected = selectedTab == tab, onClick = { selectedTab = tab }, label = { Text(tab) })
-                                            }
-                                        }
-                                        Spacer(Modifier.height(8.dp))
-                                        LazyVerticalGrid(
-                                            columns = GridCells.Fixed(columns.toInt().coerceIn(3, 6)),
-                                            modifier = Modifier.fillMaxWidth().heightIn(max = if (compact) 390.dp else 490.dp),
-                                            verticalArrangement = Arrangement.spacedBy(15.dp),
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                        ) {
-                                            items(filtered, key = { it.packageName }) { app ->
-                                                AppTile(app, iconScale.dp, compact) {
-                                                    context.packageManager.getLaunchIntentForPackage(app.packageName)?.let { context.startActivity(it) }
-                                                }
-                                            }
-                                        }
-                                        if (filtered.isEmpty()) Text("Ничего не найдено", color = Muted, modifier = Modifier.padding(18.dp))
-                                    }
-                                }
-                            } else {
-                                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp)).background(Glass).border(1.dp, Line, RoundedCornerShape(26.dp)).padding(horizontal = 10.dp, vertical = 9.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-                                    val shortcuts = listOf("Телефон" to Icons.Rounded.Call, "Сообщения" to Icons.Rounded.Message, "Камера" to Icons.Rounded.CameraAlt, "Фото" to Icons.Rounded.Photo)
-                                    shortcuts.forEach { (name, icon) ->
-                                        Column(Modifier.weight(1f).clip(RoundedCornerShape(18.dp)).clickable { launchByLabel(context, name) }.padding(vertical = 5.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                                            Icon(icon, null, tint = Ink, modifier = Modifier.size(23.dp))
-                                            Spacer(Modifier.height(4.dp))
-                                            Text(name, color = Muted, fontSize = 10.sp, maxLines = 1)
-                                        }
-                                    }
-                                }
-                                Spacer(Modifier.height(10.dp))
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-                                    Text("Проведи вверх по кнопке приложений", color = Color(0x66FFFFFF), fontSize = 10.sp)
-                                }
-                            }
-                        }
+                    "settings" -> SettingsScreen(
+                        columns = columns, onColumns = {
+                            columns = it; prefs.edit().putInt("columns", it.toInt()).apply()
+                        },
+                        iconSize = iconSize, onIconSize = {
+                            iconSize = it; prefs.edit().putInt("iconSize", it.toInt()).apply()
+                        },
+                        glass = glass, onGlass = {
+                            glass = it; prefs.edit().putInt("glass", it.toInt()).apply()
+                        },
+                        showDate = showDate, onShowDate = {
+                            showDate = it; prefs.edit().putBoolean("date", it).apply()
+                        },
+                        showGreeting = showGreeting, onShowGreeting = {
+                            showGreeting = it; prefs.edit().putBoolean("greeting", it).apply()
+                        },
+                        compact = compact, onCompact = {
+                            compact = it; prefs.edit().putBoolean("compact", it).apply()
+                        },
+                        onRefresh = { refreshKey++ }, onBack = { screen = "home" }, alpha = alpha
+                    )
+                    else -> HomeScreen(
+                        time = time, date = date, showDate = showDate,
+                        greeting = if (showGreeting) greeting() else null,
+                        apps = favorites, iconSize = iconSize, compact = compact,
+                        alpha = alpha, onOpenApps = { screen = "apps" },
+                        onOpenSettings = { screen = "settings" },
+                        onLaunch = { launchApp(context, it) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeScreen(
+    time: String, date: String, showDate: Boolean, greeting: String?,
+    apps: List<LaunchApp>, iconSize: Float, compact: Boolean, alpha: Float,
+    onOpenApps: () -> Unit, onOpenSettings: () -> Unit, onLaunch: (LaunchApp) -> Unit
+) {
+    Column(
+        Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()
+            .padding(horizontal = 22.dp, vertical = 14.dp)
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+            Column(Modifier.weight(1f)) {
+                if (greeting != null) Text(greeting, color = Secondary, fontSize = 14.sp)
+                Text(time, color = White, fontSize = 70.sp, lineHeight = 76.sp,
+                    fontWeight = FontWeight.ExtraLight, letterSpacing = (-2).sp)
+                if (showDate) Text(date, color = Secondary, fontSize = 15.sp)
+            }
+            GlassButton(icon = { Icon(Icons.Rounded.Tune, null, tint = White) }, label = "Настройки", onClick = onOpenSettings)
+        }
+        Spacer(Modifier.height(26.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Избранное", color = White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.weight(1f))
+            Text("Все приложения  ›", color = Secondary, fontSize = 12.sp,
+                modifier = Modifier.clip(RoundedCornerShape(14.dp)).clickable(onClick = onOpenApps).padding(8.dp))
+        }
+        Spacer(Modifier.height(12.dp))
+        GlassSurface(alpha, Modifier.fillMaxWidth().weight(1f)) {
+            if (apps.isEmpty()) {
+                Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center) {
+                    Icon(Icons.Rounded.Apps, null, tint = Secondary, modifier = Modifier.size(36.dp))
+                    Text("Приложения не найдены", color = Secondary, fontSize = 13.sp)
+                }
+            } else {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(4),
+                    modifier = Modifier.fillMaxSize().padding(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 18.dp)
+                ) {
+                    items(apps, key = { it.packageName }) { app ->
+                        AppIcon(app, iconSize.dp, compact, onClick = { onLaunch(app) })
                     }
                 }
             }
-            Spacer(Modifier.height(12.dp))
         }
+        Spacer(Modifier.height(14.dp))
+        GlassSurface(alpha, Modifier.fillMaxWidth()) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+                val dock = listOf(
+                    "Телефон" to Icons.Rounded.Call,
+                    "Сообщения" to Icons.Rounded.Message,
+                    "Камера" to Icons.Rounded.CameraAlt,
+                    "Фото" to Icons.Rounded.Photo
+                )
+                dock.forEach { (name, icon) ->
+                    Column(Modifier.weight(1f).clip(RoundedCornerShape(16.dp))
+                        .clickable { launchByLabelPlaceholder(name, apps, onLaunch) }
+                        .padding(vertical = 3.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(icon, null, tint = White, modifier = Modifier.size(23.dp))
+                        Spacer(Modifier.height(4.dp))
+                        Text(name, color = Secondary, fontSize = 10.sp, maxLines = 1)
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text("LIQUID GLASS  •  GRAY EDITION", color = Color(0x667F8792),
+            fontSize = 9.sp, letterSpacing = 1.8.sp, modifier = Modifier.align(Alignment.CenterHorizontally))
     }
 }
 
+private fun launchByLabelPlaceholder(label: String, apps: List<LaunchApp>, onLaunch: (LaunchApp) -> Unit) {
+    val terms = when (label) {
+        "Телефон" -> listOf("телефон", "phone", "dialer")
+        "Сообщения" -> listOf("сообщения", "messages", "messaging")
+        "Камера" -> listOf("камера", "camera")
+        else -> listOf("фото", "галерея", "photos", "gallery")
+    }
+    apps.firstOrNull { app -> terms.any { app.label.contains(it, true) } }?.let(onLaunch)
+}
+
 @Composable
-private fun SettingsPage(
-    columns: Float, onColumns: (Float) -> Unit,
-    iconScale: Float, onIconScale: (Float) -> Unit,
-    glass: Float, onGlass: (Float) -> Unit,
-    compact: Boolean, onCompact: (Boolean) -> Unit,
-    showDate: Boolean, onShowDate: (Boolean) -> Unit,
-    greeting: Boolean, onGreeting: (Boolean) -> Unit,
-    onBack: () -> Unit
+private fun AppDrawer(
+    apps: List<LaunchApp>, query: String, onQuery: (String) -> Unit,
+    columns: Int, iconSize: Float, compact: Boolean, alpha: Float,
+    onBack: () -> Unit, onLaunch: (LaunchApp) -> Unit
 ) {
-    Column(Modifier.fillMaxWidth().heightIn(max = 620.dp).clip(RoundedCornerShape(30.dp)).background(Brush.verticalGradient(listOf(Color(0x3DFFFFFF), Color(0x16FFFFFF)))).border(1.dp, Line, RoundedCornerShape(30.dp)).padding(18.dp).verticalScroll(rememberScrollState())) {
+    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(horizontal = 18.dp, vertical = 12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            GlassIconButton(Icons.Rounded.ArrowBack, "Назад", onBack)
-            Spacer(Modifier.width(12.dp))
-            Text("Настройки", color = Ink, fontSize = 23.sp, fontWeight = FontWeight.SemiBold)
-        }
-        Spacer(Modifier.height(18.dp))
-        SettingsHeader("ВНЕШНИЙ ВИД")
-        SettingSlider("Столбцы сетки", columns, 3f, 6f, { "${it.toInt()}" }, onColumns)
-        SettingSlider("Размер иконок", iconScale, 40f, 72f, { "${it.toInt()} dp" }, onIconScale)
-        SettingSlider("Прозрачность стекла", glass, 10f, 65f, { "${it.toInt()}%" }, onGlass)
-        SettingsHeader("ЭКРАН")
-        SettingSwitch("Компактный режим", compact, onCompact)
-        SettingSwitch("Показывать дату", showDate, onShowDate)
-        SettingSwitch("Приветствие", greeting, onGreeting)
-        SettingsHeader("СИСТЕМА")
-        Text("Приложения и запуск", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-        Text("Список автоматически обновляется при каждом запуске лаунчера. Для выбора лаунчера по умолчанию открой настройки Android → Приложения → Приложения по умолчанию → Главный экран.", color = Muted, fontSize = 12.sp, lineHeight = 18.sp)
-        Spacer(Modifier.height(16.dp))
-        Text("LIQUID GLASS  •  GRAY EDITION", color = Color(0xFF858B95), fontSize = 10.sp, letterSpacing = 1.4.sp)
-    }
-}
-
-@Composable
-private fun SettingsHeader(text: String) {
-    Text(text, color = Color(0xFF9EA5AF), fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.6.sp, modifier = Modifier.padding(top = 16.dp, bottom = 8.dp))
-}
-@Composable
-private fun SettingSlider(title: String, value: Float, min: Float, max: Float, valueText: (Float) -> String, onChange: (Float) -> Unit) {
-    Column(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(title, color = Ink, fontSize = 13.sp)
+            GlassButton(icon = { Icon(Icons.Rounded.ArrowBack, null, tint = White) }, label = "Назад", onClick = onBack)
+            Spacer(Modifier.width(14.dp))
+            Text("Приложения", color = White, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.weight(1f))
-            Text(valueText(value), color = Muted, fontSize = 12.sp)
+            Text("${apps.size}", color = Secondary, fontSize = 13.sp)
         }
-        Slider(value = value, onValueChange = onChange, valueRange = min..max)
-    }
-}
-@Composable
-private fun SettingSwitch(title: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(title, color = Ink, fontSize = 13.sp, modifier = Modifier.weight(1f))
-        Switch(checked = checked, onCheckedChange = onChange)
+        Spacer(Modifier.height(16.dp))
+        GlassSurface(alpha, Modifier.fillMaxWidth()) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.Search, null, tint = Secondary)
+                Spacer(Modifier.width(10.dp))
+                Box(Modifier.weight(1f)) {
+                    if (query.isEmpty()) Text("Поиск приложений", color = Secondary, fontSize = 15.sp)
+                    BasicTextField(value = query, onValueChange = onQuery, singleLine = true,
+                        textStyle = androidx.compose.ui.text.TextStyle(color = White, fontSize = 15.sp),
+                        cursorBrush = androidx.compose.ui.graphics.SolidColor(White))
+                }
+                if (query.isNotEmpty()) Icon(Icons.Rounded.Close, null, tint = Secondary,
+                    modifier = Modifier.clickable { onQuery("") })
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        if (apps.isEmpty()) {
+            Text("Ничего не найдено", color = Secondary, modifier = Modifier.padding(18.dp))
+        } else {
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(columns.coerceIn(3, 6)),
+                modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(28.dp))
+                    .background(Color.White.copy(alpha = alpha * .45f))
+                    .border(1.dp, BorderGlass, RoundedCornerShape(28.dp)).padding(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 16.dp)
+            ) {
+                items(apps, key = { it.packageName }) { app ->
+                    AppIcon(app, iconSize.dp, compact, onClick = { onLaunch(app) })
+                }
+            }
+        }
     }
 }
 
 @Composable
-private fun GlassPanel(alpha: Float, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
-    Column(modifier.clip(RoundedCornerShape(28.dp)).background(Color.White.copy(alpha = alpha)).border(1.dp, Color.White.copy(alpha = .14f), RoundedCornerShape(28.dp)).shadow(12.dp, RoundedCornerShape(28.dp)), content = content)
+private fun SettingsScreen(
+    columns: Float, onColumns: (Float) -> Unit,
+    iconSize: Float, onIconSize: (Float) -> Unit,
+    glass: Float, onGlass: (Float) -> Unit,
+    showDate: Boolean, onShowDate: (Boolean) -> Unit,
+    showGreeting: Boolean, onShowGreeting: (Boolean) -> Unit,
+    compact: Boolean, onCompact: (Boolean) -> Unit,
+    onRefresh: () -> Unit, onBack: () -> Unit, alpha: Float
+) {
+    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()
+        .padding(horizontal = 18.dp, vertical = 12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            GlassButton(icon = { Icon(Icons.Rounded.ArrowBack, null, tint = White) }, label = "Назад", onClick = onBack)
+            Spacer(Modifier.width(14.dp))
+            Text("Настройки", color = White, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
+        }
+        Spacer(Modifier.height(16.dp))
+        GlassSurface(alpha, Modifier.fillMaxSize()) {
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp)) {
+                Text("ВНЕШНИЙ ВИД", color = Secondary, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
+                SliderSetting("Столбцы приложений", columns, 3f, 6f, "${columns.toInt()}", onColumns)
+                SliderSetting("Размер иконок", iconSize, 40f, 72f, "${iconSize.toInt()} dp", onIconSize)
+                SliderSetting("Прозрачность стекла", glass, 10f, 55f, "${glass.toInt()}%", onGlass)
+                HorizontalDivider(color = BorderGlass, modifier = Modifier.padding(vertical = 12.dp))
+                Text("ГЛАВНЫЙ ЭКРАН", color = Secondary, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
+                SwitchSetting("Показывать дату", showDate, onShowDate)
+                SwitchSetting("Приветствие", showGreeting, onShowGreeting)
+                SwitchSetting("Компактный режим", compact, onCompact)
+                HorizontalDivider(color = BorderGlass, modifier = Modifier.padding(vertical = 12.dp))
+                Text("ПРИЛОЖЕНИЯ", color = Secondary, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).clickable(onClick = onRefresh).padding(vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.Refresh, null, tint = White)
+                    Spacer(Modifier.width(12.dp))
+                    Text("Обновить список приложений", color = White, fontSize = 14.sp)
+                }
+                Text("Выбрать лаунчер по умолчанию: Настройки Android → Приложения → Приложения по умолчанию → Главный экран.",
+                    color = Secondary, fontSize = 12.sp, lineHeight = 18.sp)
+                Spacer(Modifier.height(18.dp))
+                Text("LIQUID GLASS  •  VERSION 0.3", color = Color(0x667F8792), fontSize = 10.sp, letterSpacing = 1.4.sp)
+            }
+        }
+    }
 }
+
 @Composable
-private fun GlassIconButton(icon: androidx.compose.ui.graphics.vector.ImageVector, description: String, onClick: () -> Unit) {
-    Box(Modifier.size(46.dp).clip(CircleShape).background(Glass).border(1.dp, Line, CircleShape).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
-        Icon(icon, description, tint = Ink, modifier = Modifier.size(21.dp))
+private fun SliderSetting(title: String, value: Float, min: Float, max: Float, valueLabel: String, onValue: (Float) -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(top = 12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(title, color = White, fontSize = 14.sp)
+            Spacer(Modifier.weight(1f))
+            Text(valueLabel, color = Secondary, fontSize = 12.sp)
+        }
+        Slider(value = value, onValueChange = onValue, valueRange = min..max)
     }
 }
 @Composable
-private fun AppTile(app: LaunchApp, iconSize: androidx.compose.ui.unit.Dp, compact: Boolean, onClick: () -> Unit) {
-    val bitmap = remember(app.packageName) { drawableBitmap(app.icon) }
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).clickable(onClick = onClick).padding(vertical = if (compact) 2.dp else 5.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Image(bitmap.asImageBitmap(), contentDescription = app.label, modifier = Modifier.size(iconSize).shadow(8.dp, RoundedCornerShape(18.dp)))
+private fun SwitchSetting(title: String, checked: Boolean, onChecked: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(title, color = White, fontSize = 14.sp, modifier = Modifier.weight(1f))
+        Switch(checked = checked, onCheckedChange = onChecked)
+    }
+}
+@Composable
+private fun GlassSurface(alpha: Float, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+    Column(modifier.clip(RoundedCornerShape(28.dp))
+        .background(Brush.verticalGradient(listOf(Color.White.copy(alpha = alpha), Color.White.copy(alpha = alpha * .48f))))
+        .border(1.dp, BorderGlass, RoundedCornerShape(28.dp)), content = content)
+}
+@Composable
+private fun GlassButton(icon: @Composable () -> Unit, label: String, onClick: () -> Unit) {
+    Row(Modifier.clip(RoundedCornerShape(18.dp)).background(Color.White.copy(alpha = .10f))
+        .border(1.dp, BorderGlass, RoundedCornerShape(18.dp)).clickable(onClick = onClick)
+        .padding(horizontal = 12.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        icon()
+        Text(label, color = White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+    }
+}
+@Composable
+private fun AppIcon(app: LaunchApp, size: androidx.compose.ui.unit.Dp, compact: Boolean, onClick: () -> Unit) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).clickable(onClick = onClick)
+        .padding(vertical = if (compact) 2.dp else 6.dp, horizontal = 2.dp),
+        horizontalAlignment = Alignment.CenterHorizontally) {
+        AndroidView(
+            factory = { ctx ->
+                ImageView(ctx).apply {
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    val source = app.icon.constantState?.newDrawable(ctx.resources)?.mutate() ?: app.icon
+                    setImageDrawable(source)
+                    contentDescription = app.label
+                }
+            },
+            modifier = Modifier.size(size)
+        )
         Spacer(Modifier.height(6.dp))
-        Text(app.label, color = Ink, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(app.label, color = White, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
-}
-private fun drawableBitmap(drawable: Drawable): Bitmap {
-    val width = 144
-    val bitmap = Bitmap.createBitmap(width, width, Bitmap.Config.ARGB_8888)
-    val canvas = Canvas(bitmap)
-    drawable.setBounds(0, 0, width, width)
-    drawable.draw(canvas)
-    return bitmap
 }
 private fun loadApps(context: Context): List<LaunchApp> {
     val pm = context.packageManager
     val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
     return pm.queryIntentActivities(intent, PackageManager.MATCH_ALL)
-        .map { LaunchApp(it.loadLabel(pm).toString(), it.activityInfo.packageName, it.loadIcon(pm)) }
+        .mapNotNull { info ->
+            runCatching {
+                LaunchApp(info.loadLabel(pm).toString(), info.activityInfo.packageName, info.loadIcon(pm))
+            }.getOrNull()
+        }
         .distinctBy { it.packageName }
-        .sortedBy { it.label.lowercase() }
+        .sortedBy { it.label.lowercase(Locale.getDefault()) }
 }
-private fun launchByLabel(context: Context, label: String) {
-    val pm = context.packageManager
-    val candidates = loadApps(context)
-    val app = candidates.firstOrNull { it.label.contains(label, true) }
-    app?.let { pm.getLaunchIntentForPackage(it.packageName)?.let(context::startActivity) }
+private fun launchApp(context: Context, app: LaunchApp) {
+    runCatching { context.packageManager.getLaunchIntentForPackage(app.packageName) }
+        .getOrNull()?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)?.let { context.startActivity(it) }
 }
 private fun greeting(): String {
-    val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
-    return when (hour) { in 5..11 -> "Доброе утро"; in 12..17 -> "Добрый день"; in 18..22 -> "Добрый вечер"; else -> "Доброй ночи" }
+    return when (Calendar.getInstance().get(Calendar.HOUR_OF_DAY)) {
+        in 5..11 -> "Доброе утро"
+        in 12..17 -> "Добрый день"
+        in 18..22 -> "Добрый вечер"
+        else -> "Доброй ночи"
+    }
 }
